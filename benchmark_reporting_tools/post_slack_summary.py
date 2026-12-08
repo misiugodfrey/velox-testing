@@ -27,6 +27,10 @@ Usage:
 
 Environment variables:
     SLACK_WEBHOOK_URL: Slack incoming webhook URL (required unless --dry-run)
+    SLACK_MENTION: Who to ping when a run fails (a run has no results or failed queries), or when
+        the caller passes --alert. A Slack member ID such as U012ABCDE (Slack: profile > ... > Copy
+        member ID) or ready-made mrkdwn such as <@U012ABCDE> or <!subteam^S012ABCDE>. A display name
+        cannot be resolved by a webhook, so it would not notify anyone. Same as --mention.
 
 """
 
@@ -36,9 +40,11 @@ import argparse
 import json
 import os
 import re
+import socket
 import statistics
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -241,6 +247,44 @@ def summarize_run(
     return status, "\n".join(lines)
 
 
+SLACK_USER_ID_PATTERN = re.compile(r"^[UW][A-Z0-9]{6,}$")
+
+
+# Example IDs from the documentation. They belong to nobody, so Slack shows them as plain text and
+# nobody is notified.
+PLACEHOLDER_MENTIONS = ("U012ABCDE", "S012ABCDE")
+
+
+def is_placeholder_mention(value: str | None) -> bool:
+    return any(placeholder in (value or "") for placeholder in PLACEHOLDER_MENTIONS)
+
+
+def format_mention(value: str | None) -> str:
+    """Turn a bare Slack member ID into <@ID>; leave ready-made mrkdwn (<@U...>, <!subteam^...>) as is."""
+    value = (value or "").strip()
+    if is_placeholder_mention(value):
+        print(
+            f"warning: SLACK_MENTION is the example ID from the documentation ({value}), not a real member ID; "
+            "nobody will be pinged",
+            file=sys.stderr,
+        )
+        return ""
+    if SLACK_USER_ID_PATTERN.match(value):
+        return f"<@{value}>"
+    return value
+
+
+def failure_reason(run_dir: Path) -> str | None:
+    """Why this run counts as failed, or None if it produced results with no failed queries."""
+    result = load_run(run_dir)
+    if result is None:
+        return "no results"
+    if result.failed_queries:
+        count = len(result.failed_queries)
+        return f"{count} failed {'query' if count == 1 else 'queries'}"
+    return None
+
+
 def build_message(args: argparse.Namespace) -> str:
     nightly_dir = Path(args.nightly_dir)
     run_names = args.runs or (
@@ -249,16 +293,21 @@ def build_message(args: argparse.Namespace) -> str:
 
     statuses = []
     sections = []
+    failures = []
     for run_name in run_names:
         status, section = summarize_run(
             run_name, nightly_dir / run_name, nightly_dir, args.threshold_pct, args.min_delta_ms
         )
         statuses.append(status)
         sections.append(section)
+        reason = failure_reason(nightly_dir / run_name)
+        if reason:
+            failures.append(f"{run_name} ({reason})")
 
     if not sections:
         statuses.append("fail")
         sections.append(f":x: No benchmark runs found in `{nightly_dir}`")
+        failures.append("no benchmark runs found")
 
     if "fail" in statuses:
         emoji = ":x:"
@@ -272,6 +321,11 @@ def build_message(args: argparse.Namespace) -> str:
     if match:
         title += f" · {_fmt_date(match.group(1))}"
     header = [f"{emoji} *{title}*"]
+    mention = format_mention(args.mention)
+    if mention and failures:
+        header.append(f"{mention} {len(failures)} run(s) failed: " + ", ".join(failures))
+    elif mention and args.alert:
+        header.append(f"{mention} the nightly needs attention")
     header.extend(args.notes)
 
     # Use the first loaded run's context for the commits under test.
@@ -297,7 +351,15 @@ def _parse_args() -> argparse.Namespace:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument("nightly_dir", help="Nightly results directory, e.g. results/nightly-20261027")
+    parser.add_argument(
+        "nightly_dir",
+        nargs="?",
+        help="Nightly results directory, e.g. results/nightly-20261027 (not needed with --text)",
+    )
+    parser.add_argument(
+        "--text",
+        help="Send only this message instead of a results summary (pings --mention when --alert is also given)",
+    )
     parser.add_argument(
         "--run",
         dest="runs",
@@ -321,13 +383,72 @@ def _parse_args() -> argparse.Namespace:
         default=100.0,
         help="Ignore changes smaller than this many milliseconds, to filter noise on short queries (default: 100)",
     )
+    parser.add_argument(
+        "--mention",
+        default=os.environ.get("SLACK_MENTION", ""),
+        help="Slack member ID (e.g. U012ABCDE) or mrkdwn (<@U012ABCDE>, <!subteam^S012ABCDE>) to ping when a run "
+        "fails (no results or failed queries). Defaults to $SLACK_MENTION; nobody is pinged when empty.",
+    )
+    parser.add_argument(
+        "--alert",
+        action="store_true",
+        help="Ping --mention even if the runs themselves look fine, e.g. when the nightly aborted",
+    )
+    parser.add_argument(
+        "--test-ping",
+        action="store_true",
+        help="Send a short test message that pings --mention ($SLACK_MENTION), to check that the webhook and the "
+        "member ID notify you. Needs no results directory.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print the message instead of sending it")
     return parser.parse_args()
 
 
+def build_text_message(args: argparse.Namespace) -> str:
+    """The --text message, with the mention in front when --alert asks for a ping."""
+    mention = format_mention(args.mention)
+    if mention and args.alert:
+        return f"{mention} {args.text}"
+    return args.text
+
+
+def build_test_ping_message(mention: str) -> str:
+    host = socket.gethostname()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return (
+        f"{mention} :bell: Slack ping test from `{host}` at {now}. "
+        "If you were notified, SLACK_MENTION and the webhook work for the nightly."
+    )
+
+
 def main() -> int:
     args = _parse_args()
-    message = build_message(args)
+    if args.test_ping:
+        if is_placeholder_mention(args.mention):
+            print(
+                "error: SLACK_MENTION is the example ID from the documentation, not your member ID. In Slack: "
+                "profile > ... > Copy member ID",
+                file=sys.stderr,
+            )
+            return 2
+        mention = format_mention(args.mention)
+        if not mention:
+            print("error: no mention configured: set SLACK_MENTION (a Slack member ID) or pass --mention", file=sys.stderr)
+            return 2
+        if not (SLACK_USER_ID_PATTERN.match(args.mention.strip()) or mention.startswith(("<@", "<!subteam^"))):
+            print(
+                "warning: the mention does not look like a Slack member ID (e.g. U012ABCDE), so it may notify nobody",
+                file=sys.stderr,
+            )
+        print(f"Pinging {re.sub(r'[A-Z0-9]', 'X', mention)} (shape only)", file=sys.stderr)
+        args.text = build_test_ping_message(mention)
+    if args.text:
+        message = build_text_message(args)
+    elif args.nightly_dir:
+        message = build_message(args)
+    else:
+        print("error: give a nightly_dir to summarize, or --text to send a plain message", file=sys.stderr)
+        return 2
     if args.dry_run:
         print(message)
         return 0
