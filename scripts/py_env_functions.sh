@@ -41,11 +41,19 @@ function init_conda() {
   echo "Conda initialization completed"
 }
 
+# Timeline hook: records a line when the caller defines setup_log (see presto/scripts/run_benchmark.sh).
+function _py_env_log() {
+  if declare -F setup_log >/dev/null; then
+    setup_log "py_env: $*"
+  fi
+}
+
 function activate_python_virtual_env() {
   local venv_dir=${1:-".venv"}
 
   if [[ -d "$venv_dir/conda-meta" ]]; then
     echo "Activating conda environment"
+    _py_env_log "activating conda environment"
     if [[ -z "${LOCAL_CONDA_INIT:-}" ]]; then
       if [[ -z "${MINIFORGE_HOME:-}" ]]; then
         echo "Error: MINIFORGE_HOME must be set to activate a conda environment"
@@ -96,7 +104,9 @@ function init_python_virtual_env() {
     # Installing python3.12 here leads to: "ModuleNotFoundError: No module named '_posixsubprocess'"
     # Pin ncurses<6.5 on ARM (aarch64): ncurses-6.5 has a terminfo symlink
     # conflict that makes `conda create` fail with EEXIST on nvl72 nodes.
+    _py_env_log "conda create starting"
     conda create -q -y --prefix "$venv_dir" python=3.11 pip "ncurses<6.5" > /dev/null
+    _py_env_log "conda create finished"
     "$venv_dir/bin/python" --version
     "$venv_dir/bin/pip" --version
   fi

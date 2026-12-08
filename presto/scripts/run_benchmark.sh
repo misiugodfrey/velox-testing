@@ -403,17 +403,90 @@ fi
 
 source "${SCRIPT_DIR}/../../scripts/py_env_functions.sh"
 
-trap delete_python_virtual_env EXIT
+# Setup timeline. Every line goes to stdout and also straight to ${LOGS_DIR}/cli_setup.log, so the
+# timeline survives even if the captured stdout is cut short. Nightly runs have lost 20-40 minutes
+# in Python environment setup before the first query and then failed with no message; this shows
+# which stage the time goes to and why the step ended.
+SETUP_LOG="${LOGS_DIR:-/tmp}/cli_setup.log"
+SETUP_START=${SECONDS}
+setup_log() {
+  local line
+  line="[$(date -u +%FT%TZ)] [setup +$((SECONDS - SETUP_START))s] $*"
+  echo "${line}"
+  echo "${line}" >> "${SETUP_LOG}" 2>/dev/null || true
+}
 
+# Snapshot of disk, processes and network reachability, written when the setup stage fails.
+setup_failure_diagnostics() {
+  {
+    echo "  diagnostics: disk"
+    df -h /workspace /tmp 2>&1 | sed 's/^/    /'
+    echo "  diagnostics: newest processes (stat, elapsed, wait channel)"
+    ps -eo pid,ppid,stat,etime,wchan:20,cmd --sort=start_time 2>&1 | tail -15 | cut -c1-180 | sed 's/^/    /'
+    echo "  diagnostics: reachability of the package indexes"
+    for url in "https://pypi.org/simple/pip/" "https://conda.anaconda.org/conda-forge/noarch/repodata.json.zst"; do
+      curl -sS -m 15 -o /dev/null -w "    ${url} http=%{http_code} time=%{time_total}s\n" "${url}" 2>&1 \
+        | sed 's/^/    /' || true
+    done
+  } 2>&1 | tee -a "${SETUP_LOG}" || true
+}
+
+# The command that failed (set by the ERR trap) and the exit status, then the cleanup.
+SETUP_LAST_ERR=""
+on_exit() {
+  local rc=$?
+  setup_log "exiting rc=${rc}${SETUP_LAST_ERR:+; last failing command: ${SETUP_LAST_ERR}}"
+  if [[ ${rc} -ne 0 && -z "${BENCHMARK_STARTED:-}" ]]; then
+    setup_failure_diagnostics || true
+  fi
+  delete_python_virtual_env
+}
+set -o errtrace
+trap 'SETUP_LAST_ERR="line ${LINENO}: ${BASH_COMMAND} (rc=$?)"' ERR
+trap on_exit EXIT
+
+setup_log "setup starting on $(uname -n)"
 init_python_virtual_env
+setup_log "python environment ready"
 
 TEST_DIR=$(readlink -f "${SCRIPT_DIR}/../testing")
-pip install -q -r ${TEST_DIR}/requirements.txt
+# A slow or unreachable package index must fail quickly and say so. Without limits, pip can sit
+# here for tens of minutes and then exit with no message. PIP_INSTALL_TIMEOUT_SECS caps the whole
+# install; --log keeps pip's full debug log (retries, connection errors) next to the other logs, and
+# a heartbeat every 60 s records whether pip is still running and what it is waiting on.
+PIP_TIMEOUT_CMD=()
+if command -v timeout >/dev/null 2>&1; then
+  PIP_TIMEOUT_CMD=(timeout "${PIP_INSTALL_TIMEOUT_SECS:-600}")
+fi
+PIP_DEBUG_LOG="${LOGS_DIR:-/tmp}/pip-install.log"
+setup_log "pip install starting (requirements: ${TEST_DIR}/requirements.txt, debug log: ${PIP_DEBUG_LOG})"
+(
+  while sleep "${SETUP_HEARTBEAT_SECS:-60}"; do
+    setup_log "pip heartbeat: $(ps -eo pid,stat,etime,wchan:20,cmd | grep -E '[p]ip (install|download)' | head -2 | cut -c1-160 | tr '\n' '|')"
+  done
+) &
+PIP_HEARTBEAT_PID=$!
+pip_status=0
+"${PIP_TIMEOUT_CMD[@]}" pip install -q --retries 2 --timeout 30 --log "${PIP_DEBUG_LOG}" \
+  -r "${TEST_DIR}/requirements.txt" || pip_status=$?
+kill "${PIP_HEARTBEAT_PID}" 2>/dev/null || true
+wait "${PIP_HEARTBEAT_PID}" 2>/dev/null || true
+if [[ ${pip_status} -ne 0 ]]; then
+  setup_log "ERROR: pip install failed or timed out (exit ${pip_status}, limit ${PIP_INSTALL_TIMEOUT_SECS:-600}s);" \
+    "check network access to the package index. Last lines of ${PIP_DEBUG_LOG}:"
+  tail -25 "${PIP_DEBUG_LOG}" 2>/dev/null | cut -c1-200 | sed 's/^/    /' | tee -a "${SETUP_LOG}" || true
+  exit 1
+fi
+setup_log "pip install finished"
 
 source "${SCRIPT_DIR}/common_functions.sh"
 
+setup_log "waiting for a Presto worker to register"
 wait_for_worker_node_registration "$HOST_NAME" "$PORT"
 
+# Setup is done; a non-zero exit from here on is a benchmark result, not a setup failure.
+BENCHMARK_STARTED=1
+setup_log "setup finished, running the benchmark"
 echo "Running bench"
 if [ -z "${PRESTO_IMAGE_TAG}" ]; then
   export PRESTO_IMAGE_TAG="${USER:-latest}"
