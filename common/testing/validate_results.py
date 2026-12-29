@@ -32,7 +32,6 @@ def validate(
     results_dir: Path,
     expected_dir: Path,
     queries: dict[str, str],
-    query_numbers: list[int] | None = None,
     *,
     query_ids: list[str] | None = None,
 ) -> dict:
@@ -42,19 +41,24 @@ def validate(
         results_dir:    Directory containing result files such as q1.parquet or q23a.parquet.
         expected_dir:   Directory containing expected parquet files.
         queries:        Dict mapping query IDs (e.g. "Q1") to SQL strings.
-        query_numbers:  Legacy filter for numeric query IDs.
-        query_ids:      Optional list of canonical query IDs to validate (e.g. "Q23A").
+        query_ids:      Optional list of canonical query IDs, each a key of ``queries`` (e.g. "Q23A"), to validate.
+                        Expand a user's selection with ``select_query_ids`` first; a number such as "23" is not
+                        a canonical ID of a template that has parts. When omitted, every result file is validated.
 
     Returns a dict with keys:
       overall_status: "passed" | "failed" | "expected-failure" | "not-validated"
       queries: { "q1": {"status": ..., "message": ...}, ... }
+
+    Raises:
+        ValueError: if ``query_ids`` names an ID that is not a key of ``queries``.
     """
     query_results: dict[str, dict] = {}
     passed = failed = not_validated = expected_failures = 0
 
-    if query_ids is None and query_numbers is not None:
-        query_ids = [f"Q{number}" for number in query_numbers]
     if query_ids is not None:
+        unknown = [query_id for query_id in query_ids if query_id not in queries]
+        if unknown:
+            raise ValueError(f"Unknown query IDs: {', '.join(map(repr, unknown))}. Expected keys of `queries`.")
         result_files = [results_dir / f"{query_id.lower()}.parquet" for query_id in query_ids]
         result_files = [path for path in result_files if path.exists()]
     else:

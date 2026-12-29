@@ -1,6 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+"""Query IDs of the built-in benchmarks (``tpch`` and ``tpcds``).
+
+A user's free-form selection (``--queries 23,14b``) is expanded into canonical catalog IDs (``Q23A``, ``Q23B``,
+``Q14B``) by ``select_query_ids`` and nowhere else. Code below that boundary, such as result validation and CTAS
+normalization, takes canonical IDs or file names and must not reinterpret a selection. The ``custom`` benchmark has
+arbitrary IDs and its own parser.
+"""
+
 import re
 from collections.abc import Iterable
 
