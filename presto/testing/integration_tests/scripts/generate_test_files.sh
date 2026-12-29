@@ -108,12 +108,17 @@ fi
 
 echo "Generating required test files for ${BENCHMARK_TYPES_TO_GENERATE[@]} benchmark(s)..."
 for BENCHMARK_TYPE in "${BENCHMARK_TYPES_TO_GENERATE[@]}"; do
-  QUERIES_DIR="${SCRIPT_DIR}/../../common/queries/$BENCHMARK_TYPE"
-  rm -rf $QUERIES_DIR
-  echo "Generating benchmark queries file for $BENCHMARK_TYPE..."
-  python $BENCHMARK_DATA_TOOLS_DIR/generate_query_file.py --benchmark-type $BENCHMARK_TYPE \
-         --queries-dir-path $QUERIES_DIR
-  echo "Benchmark queries file generated for $BENCHMARK_TYPE"
+  if [[ $BENCHMARK_TYPE == "tpcds" ]]; then
+    # The TPC-DS queries cannot be generated from DuckDB (see generate_query_file.py).
+    echo "Skipping benchmark queries file generation for $BENCHMARK_TYPE; the queries are maintained in common/testing/queries/$BENCHMARK_TYPE/queries.json"
+  else
+    QUERIES_DIR="${SCRIPT_DIR}/../../common/queries/$BENCHMARK_TYPE"
+    rm -rf $QUERIES_DIR
+    echo "Generating benchmark queries file for $BENCHMARK_TYPE..."
+    python $BENCHMARK_DATA_TOOLS_DIR/generate_query_file.py --benchmark-type $BENCHMARK_TYPE \
+           --queries-dir-path $QUERIES_DIR
+    echo "Benchmark queries file generated for $BENCHMARK_TYPE"
+  fi
 
   DATA_DIR="${SCRIPT_DIR}/../data/$BENCHMARK_TYPE"
   rm -rf $DATA_DIR

@@ -4,29 +4,23 @@
 import argparse
 import json
 import re
-import shutil
 from pathlib import Path
 
 import duckdb
 
+TPCDS_CATALOG = "common/testing/queries/tpcds/queries.json"
+
 
 def generate_queries_json(benchmark_type, queries_dir_path):
     assert benchmark_type in ["tpch", "tpcds"]
-
-    output_dir = Path(queries_dir_path)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_file = output_dir / "queries.json"
-
     if benchmark_type == "tpcds":
-        # DuckDB exposes one statement per template. Copy the complete catalog,
-        # including the four additional statements and the engine SQL fixes.
-        source = Path(__file__).resolve().parents[1] / "common/testing/queries/tpcds/queries.json"
-        if output_file.resolve() != source:
-            shutil.copyfile(source, output_file)
-        return
+        # DuckDB ships one statement per TPC-DS template, so its output is not the catalog: it lacks the second
+        # statement of templates 14, 23, 24 and 39 and the engine-specific SQL fixes.
+        raise ValueError(f"The TPC-DS queries cannot be generated from DuckDB. They are maintained in {TPCDS_CATALOG}.")
 
     duckdb.sql(f"INSTALL {benchmark_type}; LOAD {benchmark_type};")
     queries = duckdb.sql(f"FROM {benchmark_type}_queries()").fetchall()
+    Path(queries_dir_path).mkdir(parents=True, exist_ok=True)
 
     result = {}
     for query_id, query in queries:
@@ -38,7 +32,7 @@ def generate_queries_json(benchmark_type, queries_dir_path):
         if query_id == 11 and benchmark_type == "tpch":
             result[f"Q{query_id}"] = re.sub("0.0001000000", "{SF_FRACTION}", result[f"Q{query_id}"])
 
-    with output_file.open("w") as file:
+    with open(f"{queries_dir_path}/queries.json", "w") as file:
         json.dump(result, file, indent=2)
         file.write("\n")
 
@@ -64,4 +58,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    generate_queries_json(args.benchmark_type, args.queries_dir_path)
+    try:
+        generate_queries_json(args.benchmark_type, args.queries_dir_path)
+    except ValueError as error:
+        parser.error(str(error))
