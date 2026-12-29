@@ -139,7 +139,11 @@ jobs:
         run: |
           python -m pytest common/testing/cache_mode_reporting_test.py
           python -m pytest common/testing/custom_queries_test.py
+          python -m pytest common/testing/normalize_ctas_results_test.py
+          python -m pytest common/testing/tpcds_queries_test.py
+          python -m pytest common/testing/validate_results_test.py
           python -m pytest presto/testing/cache_reset_test.py
+          python -m pytest presto/testing/ctas_test.py
           python -m pytest presto/testing/write_query_result_test.py
         shell: bash
 
