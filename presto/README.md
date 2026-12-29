@@ -122,11 +122,22 @@ pytest tpch_test.py
 
 ### TPC-DS query IDs
 
-A full `tpcds` run executes 103 statements from the 99 base templates. Existing numeric selections and result names are unchanged. The companion statements are `Q14B`, `Q23A`, `Q24B`, and `Q39B`. Use `-q '14,14b,23a,23,24,24b,39,39b'` to run just the paired templates; bare numbers still select only the original statement.
+A full `tpcds` run executes 103 statements from the 99 TPC-DS templates. Templates 14, 23, 24 and 39 each define two statements in the TPC-DS specification (parts a and b), and the catalog names both parts. Every other template is one statement named `Q<number>`.
 
-The companion queries use fixed substitutions from the [generated TPC-DS queries in Flink](https://github.com/apache/flink/tree/20c983c26262057c4d59bd591aed89969a8ff525/flink-end-to-end-tests/flink-tpcds-test/tpcds-tool/query) that match the existing catalog (including December 11 for `Q14B` and `saddle` paired with `peach` for Q24). `Q23` follows [DuckDB v2.0.1](https://github.com/duckdb/duckdb/blob/v2.0.1/extension/tpcds/dsdgen/queries/23.sql): `IN` tests whether an item is frequent without counting a sale once per matching date.
+| Template | Part a | Part b |
+| --- | --- | --- |
+| 14 | `Q14A`: sales rolled up by channel, brand, class and category | `Q14B`: this year compared with last year |
+| 23 | `Q23A`: total catalog and web sales to the best customers | `Q23B`: those sales per customer |
+| 24 | `Q24A`: items of color `peach` | `Q24B`: items of color `saddle` |
+| 39 | `Q39A`: inventory with a coefficient of variation above 1 | `Q39B`: the same, restricted to a coefficient above 1.5 in the first month |
 
-Regenerate `q23.parquet` and add references for the four companion queries before validating a full run with precomputed results. The fixed-parameter catalog is not an official TPC-DS benchmark run.
+Select statements with `-q`. A bare number selects every part of a template, so `-q 23` runs `Q23A` and `Q23B`, and a suffixed ID selects one part, so `-q 23a` runs only `Q23A`. IDs are case-insensitive and each statement is selected once, so `-q '14,14b,15'` runs `Q14A`, `Q14B` and `Q15`.
+
+Each statement is timed, validated and written to its own result file named after its lower-case ID, such as `query_results/q23a.parquet`. Precomputed reference directories use the same names, with or without zero padding (`q23a.parquet`, `23a.parquet`).
+
+The part b statements use fixed substitutions from the [generated TPC-DS queries in Flink](https://github.com/apache/flink/tree/20c983c26262057c4d59bd591aed89969a8ff525/flink-end-to-end-tests/flink-tpcds-test/tpcds-tool/query) that match the existing catalog (including December 11 for `Q14B` and `saddle` paired with `peach` for template 24). `Q23A` and `Q23B` follow [DuckDB v2.0.1](https://github.com/duckdb/duckdb/blob/v2.0.1/extension/tpcds/dsdgen/queries/23.sql): `IN` tests whether an item is frequent without counting a sale once per matching date.
+
+Earlier versions named the statements of these four templates `Q14`, `Q23` (part b), `Q24` and `Q39`, and had no `Q14B`, `Q23A`, `Q24B` or `Q39B`. When you migrate precomputed references, rename `q14.parquet`, `q24.parquet` and `q39.parquet` to `q14a.parquet`, `q24a.parquet` and `q39a.parquet`, regenerate `q23a.parquet` and `q23b.parquet` (the old `q23.parquet` was computed with the item-matching join that counted a sale once per matching date), and add references for `Q14B`, `Q24B` and `Q39B`. The fixed-parameter catalog is not an official TPC-DS benchmark run.
 
 ### Custom Query Sets
 

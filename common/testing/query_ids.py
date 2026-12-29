@@ -19,19 +19,30 @@ def result_id_sort_key(query_id: str) -> tuple[int, str]:
 
 
 def select_query_ids(available_ids: Iterable[str], selection: str | None) -> list[str]:
-    """Select built-in statements by number or ID, in the requested order."""
+    """Select built-in statements by number or ID, in the requested order.
+
+    A token with a suffix (``23a``, ``Q14B``) selects exactly that statement. A bare number selects the statement
+    of that number or, for a template the catalog splits into parts (TPC-DS 14, 23, 24 and 39), every part of it in
+    suffix order, so ``23`` selects ``Q23A`` and ``Q23B``. Each statement is selected at most once.
+    """
     available = dict.fromkeys(available_ids)
     if not selection or not selection.strip():
         return list(available)
 
-    selected = []
+    selected: dict[str, None] = {}
     for token in selection.split(","):
         match = _QUERY_SELECTOR.fullmatch(token.strip().upper())
         if match:
             number, suffix = match.groups()
             query_id = f"Q{int(number)}{suffix}"
             if query_id in available:
-                selected.append(query_id)
+                matched = [query_id]
+            elif not suffix:
+                matched = [part for part in (f"{query_id}A", f"{query_id}B") if part in available]
+            else:
+                matched = []
+            if matched:
+                selected.update(dict.fromkeys(matched))
                 continue
         raise ValueError(f"Invalid Query ID: {token.strip()!r}. Select an ID from the benchmark catalog.")
-    return selected
+    return list(selected)
